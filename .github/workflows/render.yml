@@ -1,0 +1,99 @@
+name: Render cho Mit ca video
+on:
+  workflow_dispatch:
+    inputs:
+      chunk_frames:
+        description: "So khung hinh moi may (tong 18189, toi da 20 may)"
+        default: "910"
+        required: true
+concurrency: { group: render-mit, cancel-in-progress: true }
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.p.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kiem tra project.zip va chia khuc
+        id: p
+        env:
+          CF: ${{ inputs.chunk_frames }}
+        run: |
+          set -euo pipefail
+          test -f project.zip || { echo "::error::Khong thay project.zip o thu muc goc cua repo"; exit 1; }
+          unzip -q -o project.zip
+          for f in project/plan.py project/film/film.py project/film/mit.py project/film/xom.py project/film/kho.py project/film/p2.py project/film/p3.py project/film/p4.py project/film/tieng.py project/film/khuc.py project/film/ghep.py project/assets/voice.mp3 project/assets/bien_nhat.png project/tech-unlocked-desi-3d-cartoon/engine/r3d.c project/tech-unlocked-desi-3d-cartoon/engine/fonts/Baloo2.ttf; do test -s "$f" || { echo "::error::Thieu $f trong project.zip"; exit 1; }; done
+          LIST=$(python3 project/plan.py "$CF")
+          echo "list=$LIST" >> "$GITHUB_OUTPUT"
+          echo "$LIST"
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        k: ${{ fromJSON(needs.plan.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Cai dat
+        run: |
+          set -euo pipefail
+          unzip -q -o project.zip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg gcc
+          pip install -q numpy==2.2.6 pillow==11.3.0
+          cd project/tech-unlocked-desi-3d-cartoon/engine
+          gcc -O3 -march=x86-64-v2 -ffast-math -shared -fPIC r3d.c -o r3d.so -lm
+      - name: Render (2 tien trinh)
+        env:
+          A: ${{ matrix.k.a }}
+          B: ${{ matrix.k.b }}
+        run: |
+          set -uo pipefail
+          mkdir -p khuc
+          M=$(( (A + B) / 2 ))
+          python3 project/film/khuc.py "$A" "$M" "khuc/khuc_${A}_${M}.mp4" > log1.txt 2>&1 & P1=$!
+          python3 project/film/khuc.py "$M" "$B" "khuc/khuc_${M}_${B}.mp4" > log2.txt 2>&1 & P2=$!
+          R=0
+          wait "$P1" || R=1
+          wait "$P2" || R=1
+          echo "--- log 1"; tail -25 log1.txt
+          echo "--- log 2"; tail -25 log2.txt
+          if [ "$R" -ne 0 ]; then echo "::error::Render loi o khung $A-$B, xem log ben tren"; exit 1; fi
+          ls -la khuc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: khuc-${{ matrix.k.a }}
+          path: khuc/*.mp4
+          if-no-files-found: error
+          retention-days: 1
+  merge:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "khuc-*", path: khuc, merge-multiple: true }
+      - name: Ghep khuc, tron tieng, kiem tra
+        run: |
+          set -euo pipefail
+          unzip -q -o project.zip
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg gcc
+          pip install -q numpy==2.2.6 pillow==11.3.0
+          python3 project/film/ghep.py khuc cho-mit-ca-video.mp4
+          ls -la cho-mit-ca-video.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cho-mit-ca-video
+          path: cho-mit-ca-video.mp4
+          if-no-files-found: warn
